@@ -10,6 +10,7 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <numeric>
 
 namespace qplex {
@@ -67,11 +68,13 @@ namespace qplex {
 
 		Eigensystem<T, N> es;
 		T off = detail::OffDiagonalSum<T, N>(a);
+		// off - q^2 carries an absolute error ~eps_machine * initial sum; below a margin of that, use the exact sum.
+		const T offFloor = T{100} * std::numeric_limits<T>::epsilon() * off;
 		uint32_t cr = 0, cc = 0;   // cyclic cursor; first advance gives (0, 1)
 		uint32_t skipped = 0;
 
 		while (true) {
-			// The incremental sum loses all relative accuracy below ~eps_machine * initial sum: confirm before stopping.
+			// The incremental sum may be inexact: confirm with the full sum before stopping.
 			if (d2Factor * off <= tol2 && d2Factor * (off = detail::OffDiagonalSum<T, N>(a)) <= tol2) { es.converged = true; break; }
 			if (es.rotations == maxRotations) break;
 
@@ -127,8 +130,10 @@ namespace qplex {
 				}
 
 			++es.rotations;
-			// The rotation removes exactly |A_rc|^2 from the off-diagonal sum; recompute periodically against drift.
-			off = es.rotations % (N * N) == 0 ? detail::OffDiagonalSum<T, N>(a) : std::max(T{}, off - q * q);
+			// The rotation removes exactly |A_rc|^2 from the off-diagonal sum; recompute periodically against drift,
+			// and every rotation once the incremental value is down in its own round-off (spec 02.3 stop on true d^2).
+			off -= q * q;
+			if (es.rotations % (N * N) == 0 || off <= offFloor) off = detail::OffDiagonalSum<T, N>(a);
 		}
 
 		for (uint32_t i = 0; i < N; ++i) es.values[i] = a[i*N+i].real();
