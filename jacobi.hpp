@@ -148,7 +148,7 @@ namespace qplex {
 		return Jacobi(m, opt);
 	}
 
-	// Utility only; the sequential diagonalizer never sorts.
+	// Utility only: Jacobi itself returns values in index order.
 	template <RealScalar T, uint32_t N>
 	void SortAscending(Eigensystem<T, N>& es) {
 		std::array<uint32_t, N> order;
