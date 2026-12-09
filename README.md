@@ -14,10 +14,15 @@ Add this directory to the include path.
 
 Tests live in [qplex-testsuite](https://github.com/gustavogx/qplex-testsuite) (GoogleTest).
 
-## Known limitations
+## Path transport step control
 
-- `Transport` cannot see an avoided crossing that one step jumps over cleanly: `max_step` is a fraction of the span,
-  so for Valdiviesso 2024 Appendix B, a straight 0 → ±50 path takes a first step of 2.5, crosses the avoided
-  crossings at |x| < 1 with overlap ratio ≈ 0.13 and returns the labels out of order with `flags == 0`.
-  0 → ±3 → ±50 is correct. Keep segments short near crossings (or lower `max_step`).
-  qplex-testsuite `Regression.R1_DirectTransport` reports this as a skipped known failure.
+`Transport` accepts a step only when the match is clear **and** the step is adiabatic:
+`||H(t+h) - H(t)||_F <= gap_fraction * g`, with g the smallest eigenvalue gap of the current eigensystem
+(pairs already below `degeneracy_tol`, flagged `kNearDegenerate`, excluded). By Weyl's inequality no level can
+be jumped when `gap_fraction < 1/2`, and Davis-Kahan bounds the eigenvector rotation by `sin θ <= f/(1-f)`;
+the default `gap_fraction = 0.25` keeps every overlap `>= 8/9`. Overlap matching alone cannot see an avoided
+crossing that one step jumps cleanly (Valdiviesso 2024 Appendix B, straight 0 -> ±50 with a 2.5-wide first step).
+
+At an exact crossing (gap -> 0) the bound cannot be met: refinement runs out at `min_step`/`max_halvings`, the best
+attempt (lowest ratio among those meeting the bound, else the smallest step) is committed with
+`kAmbiguousOrdering | kMaxRefinement`, and transport continues; overlap matching keeps a decoupled vector through it.
