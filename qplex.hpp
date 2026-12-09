@@ -4,8 +4,10 @@
 #include <ostream>
 #include <cmath>
 #include <complex>
-#include <list>
 #include <algorithm>
+#include <array>
+#include <cstddef>
+#include <span>
 #include <iostream>
 
 namespace qplex {
@@ -51,6 +53,14 @@ namespace qplex {
 					Im() = other.Im();
 					return *this;
 				}
+
+				inline ComplexView& operator=(const std::complex<FloatType>& other) {
+					Re() = other.real();
+					Im() = other.imag();
+					return *this;
+				}
+
+				operator std::complex<FloatType>() const { return {Re(), Im()}; }
 
 			inline ComplexView& operator!=(const ComplexView& other) {
 				Re() =  other.Re();
@@ -113,11 +123,6 @@ namespace qplex {
 				return *this;
 			}
 
-			inline ComplexView& operator!() const {
-				Im() = -Im();
-				return *this;
-			}
-
 			inline FloatType Mag2() const { return Re() * Re() + Im() * Im(); }
 
 			inline FloatType Mag() const {
@@ -148,7 +153,6 @@ namespace qplex {
 	class Complex {
 		public:
 		Complex(const FloatType& re = FloatType{}, const FloatType& im = FloatType{}) : mData{re, im} {}
-		Complex(const std::list<FloatType>& data) : mData{data[0], data[1]} {}
 		Complex(const std::array<FloatType, 2>& data) : mData{data[0], data[1]} {}
 		Complex(const std::complex<FloatType>& other) : mData{other.real(), other.imag()} {}
 
@@ -157,7 +161,6 @@ namespace qplex {
 		~Complex() {}
 
 		static inline Complex const GetAs(const FloatType* data) { return Complex{data[0], data[1]}; }
-		static inline auto const MultiplyAs(const ComplexView<FloatType>& left, const ComplexView<FloatType>& right) { return {left[0]*right[0] - left[1]*right[1], left[0]*right[1] + left[1]*right[0]}; }
 
 		operator std::complex<FloatType>() const { return std::complex<FloatType>{Re(), Im()}; }
 
@@ -397,6 +400,12 @@ namespace qplex {
 				template <std::floating_point FloatType, uint32_t BufferSize>
 				inline void AssignConjugate(FloatType *thisOne);
 
+				template <std::floating_point FloatType, uint32_t N>
+				inline void ComplexConjugate(FloatType *result, const FloatType *thisOne);
+
+				template <std::floating_point FloatType, uint32_t N>
+				inline void TransposeAsComplexConjugateRowMajor(FloatType* __restrict result, const FloatType* __restrict thisOne);
+
 			}
 			namespace matrixwise {
 				
@@ -415,8 +424,9 @@ namespace qplex {
 			static constexpr uint32_t kBufferSize = 2*Dimension*Dimension;
 
 			public:
+			using real_type = FloatType;
 
-			Matrix() {}
+			Matrix() : mData{} {}
 
 			Matrix(const Matrix& other) {
 				std::copy(other.mData, other.mData + kBufferSize, mData);
@@ -450,6 +460,39 @@ namespace qplex {
 			}
 
 			constexpr auto GetN() const { return Dimension; }
+			static constexpr std::size_t Size() { return Dimension; }
+
+			// Interleaved (re, im) row-major storage, layout-compatible with std::complex<FloatType>[N*N].
+			FloatType* Data() { return mData; }
+			const FloatType* Data() const { return mData; }
+
+			static Matrix Identity() {
+				Matrix result;
+				for (uint32_t i = 0; i < Dimension; ++i) result.mData[2*(i*Dimension+i)] = FloatType{1};
+				return result;
+			}
+
+			static Matrix Diagonal(std::span<const FloatType, Dimension> diagonal) {
+				Matrix result;
+				for (uint32_t i = 0; i < Dimension; ++i) result.mData[2*(i*Dimension+i)] = diagonal[i];
+				return result;
+			}
+
+			Matrix Adjoint() const {
+				Matrix result;
+				backend::elementwise::TransposeAsComplexConjugateRowMajor<FloatType, Dimension>(result.mData, mData);
+				return result;
+			}
+
+			Matrix Conj() const {
+				Matrix result;
+				backend::elementwise::ComplexConjugate<FloatType, Dimension>(result.mData, mData);
+				return result;
+			}
+
+			friend bool operator==(const Matrix& a, const Matrix& b) {
+				return std::equal(a.mData, a.mData + kBufferSize, b.mData);
+			}
 
 			void Print() const {
 				for (uint32_t row = 0; row < Dimension; ++row) {
@@ -580,42 +623,21 @@ namespace qplex {
 			}
 		
 			template <std::floating_point FloatType, uint32_t N>
-			inline void TransposeAsRealRowMajor(FloatType __restrict *result, const FloatType __restrict* thisOne)
+			inline void TransposeAsRealRowMajor(FloatType* __restrict result, const FloatType* __restrict thisOne)
 			{
-				for (uint32_t row=0; row<N; ++row) {
-					uint32_t col=0;
-					for (; col<N; col+=4) {
-						result[row*N+col+0] = thisOne[(col+0)*N+row];
-						result[row*N+col+1] = thisOne[(col+1)*N+row];
-						result[row*N+col+2] = thisOne[(col+2)*N+row];
-						result[row*N+col+3] = thisOne[(col+3)*N+row];
-					}
-					for (; col<N; ++col) {
+				for (uint32_t row=0; row<N; ++row)
+					for (uint32_t col=0; col<N; ++col)
 						result[row*N+col] = thisOne[col*N+row];
-					}
-				}
 			}
 
 			template <std::floating_point FloatType, uint32_t N>
-			inline void TransposeAsComplexRowMajor(FloatType __restrict *result, const FloatType __restrict *thisOne)
+			inline void TransposeAsComplexRowMajor(FloatType* __restrict result, const FloatType* __restrict thisOne)
 			{
-				for (uint32_t row=0; row<2*N; row+=2) {
-					uint32_t col=0;
-					for (; col<N; col+=4) {
-						result[(row+0)*N+col+0] = thisOne[(col+0)*N+row+0];
-						result[(row+1)*N+col+0] = thisOne[(col+0)*N+row+1];
-						result[(row+0)*N+col+1] = thisOne[(col+1)*N+row+0];
-						result[(row+1)*N+col+1] = thisOne[(col+1)*N+row+1];
-						result[(row+0)*N+col+2] = thisOne[(col+2)*N+row+0];
-						result[(row+1)*N+col+2] = thisOne[(col+2)*N+row+1];
-						result[(row+0)*N+col+3] = thisOne[(col+3)*N+row+0];
-						result[(row+1)*N+col+3] = thisOne[(col+3)*N+row+1];						
+				for (uint32_t row=0; row<N; ++row)
+					for (uint32_t col=0; col<N; ++col) {
+						result[2*(row*N+col)+0] = thisOne[2*(col*N+row)+0];
+						result[2*(row*N+col)+1] = thisOne[2*(col*N+row)+1];
 					}
-					for (; col<N; ++col) {
-						result[(row+0)*N+col] = thisOne[col*N+row+0];
-						result[(row+1)*N+col] = thisOne[col*N+row+1];
-					}
-				}
 			}
 
 			template <std::floating_point FloatType, uint32_t N>
@@ -628,27 +650,14 @@ namespace qplex {
 			}
 
 			template <std::floating_point FloatType, uint32_t N>
-			inline void TransposeAsComplexConjugateRowMajor(FloatType __restrict *result, const FloatType __restrict *thisOne)
+			inline void TransposeAsComplexConjugateRowMajor(FloatType* __restrict result, const FloatType* __restrict thisOne)
 			{
-				for (uint32_t row=0; row<2*N; row+=2) {
-					uint32_t col=0;
-					for (; col<N; col+=4) {
-						result[(row+0)*N+col+0] =  thisOne[(col+0)*N+row+0];
-						result[(row+1)*N+col+0] = -thisOne[(col+0)*N+row+1];
-						result[(row+0)*N+col+1] =  thisOne[(col+1)*N+row+0];
-						result[(row+1)*N+col+1] = -thisOne[(col+1)*N+row+1];
-						result[(row+0)*N+col+2] =  thisOne[(col+2)*N+row+0];
-						result[(row+1)*N+col+2] = -thisOne[(col+2)*N+row+1];
-						result[(row+0)*N+col+3] =  thisOne[(col+3)*N+row+0];
-						result[(row+1)*N+col+3] = -thisOne[(col+3)*N+row+1];						
+				for (uint32_t row=0; row<N; ++row)
+					for (uint32_t col=0; col<N; ++col) {
+						result[2*(row*N+col)+0] =  thisOne[2*(col*N+row)+0];
+						result[2*(row*N+col)+1] = -thisOne[2*(col*N+row)+1];
 					}
-					for (; col<N; ++col) {
-						result[(row+0)*N+col] =  thisOne[col*N+row+0];
-						result[(row+1)*N+col] = -thisOne[col*N+row+1];
-					}
-				}
 			}
-			
 		}
 
 		namespace matrixwise {
@@ -693,22 +702,7 @@ namespace qplex {
 					const FloatType*  aPtr = left +2*i*N;
 					const FloatType*  bPtr = right+2*j;
 
-					uint32_t k=0;
-					for (; k+3 < N; k+=4) {
-						cRe += aPtr[0]*bPtr[0]-aPtr[1]*bPtr[1];
-						cIm += aPtr[0]*bPtr[1]+aPtr[1]*bPtr[0];
-						cRe += aPtr[3]*bPtr[1]-aPtr[3]*bPtr[2*N];
-						cIm += aPtr[3]*bPtr[2*N]+aPtr[3]*bPtr[1];
-						cRe += aPtr[4]*bPtr[4*N]-aPtr[5]*bPtr[4*N+1];
-						cIm += aPtr[4]*bPtr[4*N+1]+aPtr[5]*bPtr[4*N];
-						cRe += aPtr[6]*bPtr[6*N]-aPtr[7]*bPtr[6*N+1];
-						cIm += aPtr[6]*bPtr[6*N+1]+aPtr[7]*bPtr[6*N];
-
-						aPtr += 8;
-						bPtr += 8*N;
-					}
-
-					for (; k < N; ++k) {
+					for (uint32_t k=0; k < N; ++k) {
 						const FloatType aRe = aPtr[0], aIm = aPtr[1];
 						const FloatType bRe = bPtr[0], bIm = bPtr[1];
 						cRe += aRe*bRe-aIm*bIm;
@@ -726,12 +720,25 @@ namespace qplex {
 
 			}
 			
-			namespace algorithms {
-			
-			template <std::floating_point FloatType, uint32_t N> 
-			inline void Inverse(FloatType *inverted, const FloatType *input) {
+	}
 
-				}
-		}
+	template <std::floating_point FloatType, uint32_t N>
+	FloatType MaxAbsDiff(const Matrix<FloatType, N>& a, const Matrix<FloatType, N>& b) {
+		FloatType result{};
+		for (uint32_t i = 0; i < N*N; ++i)
+			result = std::max(result, std::abs(std::complex<FloatType>(a[i]) - std::complex<FloatType>(b[i])));
+		return result;
+	}
+
+	// max |U^dagger U - I|
+	template <std::floating_point FloatType, uint32_t N>
+	FloatType UnitarityDefect(const Matrix<FloatType, N>& u) {
+		return MaxAbsDiff(u.Adjoint() * u, Matrix<FloatType, N>::Identity());
+	}
+
+	// max |A - A^dagger|
+	template <std::floating_point FloatType, uint32_t N>
+	FloatType HermiticityDefect(const Matrix<FloatType, N>& a) {
+		return MaxAbsDiff(a, a.Adjoint());
 	}
 }
