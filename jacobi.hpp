@@ -83,12 +83,13 @@ namespace qplex {
 						const T m = std::norm(a[i*N+j]);
 						if (m > best) { best = m; r = i; c = j; }
 					}
-				if (best == T{}) { off = T{}; continue; }   // drift: matrix is already diagonal
+				// Upper triangle is zero (or NaN, which never wins): stop rather than spin, judging by the full sum.
+				if (best == T{}) { es.converged = d2Factor * detail::OffDiagonalSum<T, N>(a) <= tol2; break; }
 			} else {
 				if (++cc >= N) { if (++cr >= N - 1) cr = 0; cc = cr + 1; }
 				r = cr; c = cc;
 				if (a[r*N+c] == C{}) {
-					if (++skipped >= kPairs) { off = detail::OffDiagonalSum<T, N>(a); skipped = 0; }
+					if (++skipped >= kPairs) { es.converged = d2Factor * detail::OffDiagonalSum<T, N>(a) <= tol2; break; }
 					continue;
 				}
 				skipped = 0;

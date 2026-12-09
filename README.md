@@ -13,3 +13,11 @@ Add this directory to the include path.
 | `sequential.hpp` | Sequential diagonalization (Valdiviesso 2024, §4): eigenpair `Match`/`Relabel`, `SequentialDiagonalizer`, adaptive path `Transport`, flag bits |
 
 Tests live in [qplex-testsuite](https://github.com/gustavogx/qplex-testsuite) (GoogleTest).
+
+## Known limitations
+
+- `Transport` cannot see an avoided crossing that one step jumps over cleanly: `max_step` is a fraction of the span,
+  so for Valdiviesso 2024 Appendix B, a straight 0 → ±50 path takes a first step of 2.5, crosses the avoided
+  crossings at |x| < 1 with overlap ratio ≈ 0.13 and returns the labels out of order with `flags == 0`.
+  0 → ±3 → ±50 is correct. Keep segments short near crossings (or lower `max_step`).
+  qplex-testsuite `Regression.R1_DirectTransport` reports this as a skipped known failure.
