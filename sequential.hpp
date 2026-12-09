@@ -121,30 +121,30 @@ namespace qplex {
 			return false;
 		}
 
-		// Smallest |lambda_i - lambda_j| over pairs that are not near-degenerate (those carry kNearDegenerate:
-		// no step size separates them, so they must not stall Transport). Infinity if there is no such pair.
+		// Smallest |lambda_i - lambda_j| >= floor (infinity if none); unresolved is set if some pair is below floor.
 		template <RealScalar T, uint32_t N>
-		double ResolvableGap(const std::array<T, N>& values, double tol) {
-			T scale{1};
-			for (const T x : values) scale = std::max(scale, std::abs(x));
+		double ResolvableGap(const std::array<T, N>& values, double floor, bool& unresolved) {
 			double gap = std::numeric_limits<double>::infinity();
 			for (uint32_t i = 0; i < N; ++i)
 				for (uint32_t j = i + 1; j < N; ++j) {
-					const T d = std::abs(values[i] - values[j]);
-					if (d >= T(tol) * scale) gap = std::min(gap, static_cast<double>(d));
+					const double d = static_cast<double>(std::abs(values[i] - values[j]));
+					if (d >= floor) gap = std::min(gap, d);
+					else unresolved = true;
 				}
 			return gap;
 		}
 
-		// ||a - b||_F, an upper bound on the spectral norm.
+		// ||(a - b) - tr(a - b)/N I||_F: an upper bound on the spectral norm of the traceless part of a - b
+		// (a multiple of I moves no gap and no eigenvector).
 		template <RealScalar T, uint32_t N>
-		double FrobeniusDistance(const Matrix<T, N>& a, const Matrix<T, N>& b) {
-			double sum = 0;
+		double TracelessDistance(const Matrix<T, N>& a, const Matrix<T, N>& b) {
+			double sum = 0, trace = 0;
 			for (std::size_t i = 0; i < 2 * std::size_t{N} * N; ++i) {
 				const double d = static_cast<double>(a.Data()[i] - b.Data()[i]);
 				sum += d * d;
 			}
-			return std::sqrt(sum);
+			for (uint32_t i = 0; i < N; ++i) trace += static_cast<double>(a(i, i).Re() - b(i, i).Re());
+			return std::sqrt(std::max(0.0, sum - trace * trace / N));
 		}
 
 		// Modified Gram-Schmidt on the columns.
@@ -270,26 +270,30 @@ namespace qplex {
 		double      min_step = 1e-9;   // fraction of |t1 - t0|
 		double      grow     = 1.5;    // after an accepted step
 		std::size_t max_halvings = 30;
-		// Adiabaticity bound: a step is accepted only if ||H(t+h) - H(t)||_F <= gap_fraction * g, where g is the
-		// smallest gap |lambda_i - lambda_j| of the current eigensystem (near-degenerate pairs, which carry
-		// kNearDegenerate, excluded). Overlap matching alone cannot see an avoided crossing that one step jumps
-		// cleanly. With ||dH||_2 <= ||dH||_F <= f g, Weyl keeps every gap >= (1 - 2f) g at the new point (no
-		// level can be jumped) and Davis-Kahan bounds each eigenvector rotation by sin(theta) <= f / (1 - f):
-		// f = 0.25 gives |<v_old|v_new>|^2 >= 8/9, well inside overlap_threshold.
+		// Adiabaticity bound: a step is accepted only if ||dH||_F <= gap_fraction * g, where dH is the traceless
+		// part of H(t+h) - H(t) and g the smallest gap |lambda_i - lambda_j| of the current eigensystem. Overlap
+		// matching alone cannot see an avoided crossing that one step jumps cleanly. With ||dH||_2 <= ||dH||_F
+		// <= f g, Weyl keeps every gap >= (1 - 2f) g at the new point (no level can be jumped) and Davis-Kahan
+		// bounds each eigenvector rotation by sin(theta) <= f / (1 - f): f = 0.25 gives |<v_old|v_new>|^2 >= 8/9.
 		double      gap_fraction = 0.25;
+		// Resolution of the bound (fraction of |t1 - t0|): pairs whose gap would need a step below it are left out
+		// of g and flagged kNearDegenerate; overlap matching alone carries them (as an exact crossing).
+		// Caps the cost of the bound at about 1/adiabatic_min_step steps per Transport call.
+		double      adiabatic_min_step = 1e-5;
 	};
 
 	struct TransportResult {
 		std::size_t   steps     = 0;   // committed steps
 		std::size_t   rotations = 0;   // Jacobi rotations of committed steps
 		double        max_ratio = 0;
-		std::uint16_t flags     = 0;   // OR of committed step flags (+ kAmbiguousOrdering | kMaxRefinement)
+		std::uint16_t flags     = 0;   // OR of committed step flags (+ kMaxRefinement, kNearDegenerate from Transport)
 	};
 
 	// Carries sds from t0 to t1 along H_of_t (double t -> Matrix<T, N>) with adaptive step halving.
 	// A step is accepted when the match is clear and the adiabaticity bound holds (PathOptions::gap_fraction).
 	// When refinement runs out (max_halvings or min_step), the best attempt is committed (lowest ratio among
-	// attempts meeting the bound, else the smallest step) and flagged kAmbiguousOrdering | kMaxRefinement.
+	// attempts meeting the bound, else the smallest step) and flagged kMaxRefinement, plus kAmbiguousOrdering
+	// if its match was not clear.
 	template <RealScalar T, uint32_t N, class F>
 	TransportResult Transport(F&& H_of_t, double t0, double t1, SequentialDiagonalizer<T, N>& sds, const PathOptions& opt = {}) {
 		TransportResult out;
@@ -297,27 +301,34 @@ namespace qplex {
 		const double dir = t1 > t0 ? 1.0 : -1.0;
 		const double hMax = opt.max_step * span;
 		const double hMin = opt.min_step * span;
+		const double hAdiabatic = opt.adiabatic_min_step * span;
 		Matrix<T, N> hCur = H_of_t(t0);
 		double t = t0;
 		double h = hMax;
 		while (t != t1) {
-			const double gap = detail::ResolvableGap<T, N>(sds.Current().values, sds.Options().degeneracy_tol);
 			double bestBadness = std::numeric_limits<double>::infinity();
 			double bestT = t;
+			bool bestUnresolved = false;
 			for (std::size_t halvings = 0;; ++halvings) {
 				h = std::min(h, std::abs(t1 - t));
 				const double tn = h == std::abs(t1 - t) ? t1 : t + dir * h;
 				Matrix<T, N> hNext = H_of_t(tn);
 				auto res = sds.TryStep(hNext);
-				const bool adiabatic = detail::FrobeniusDistance(hNext, hCur) <= opt.gap_fraction * gap;
+				const double dist = detail::TracelessDistance(hNext, hCur);
+				// A pair is resolvable if a step >= hAdiabatic meets the bound for it (rate dist / h).
+				bool unresolved = false;
+				const double gap = detail::ResolvableGap<T, N>(sds.Current().values, dist * hAdiabatic / (h * opt.gap_fraction), unresolved);
+				const bool adiabatic = dist <= opt.gap_fraction * gap;
+				if (unresolved) res.flags |= kNearDegenerate;
 				const bool accepted = res.accepted && adiabatic;
 				// Attempts breaking the bound are untrusted whatever their ratio; ties go to the smaller step.
 				const double badness = adiabatic ? res.ratio : std::numeric_limits<double>::infinity();
-				if (badness <= bestBadness) { bestBadness = badness; bestT = tn; }
+				if (badness <= bestBadness) { bestBadness = badness; bestT = tn; bestUnresolved = unresolved; }
 				if (accepted || halvings == opt.max_halvings || h / 2 < hMin) {
 					if (!accepted) {
-						if (bestT != tn) { hNext = H_of_t(bestT); res = sds.TryStep(hNext); h = std::abs(bestT - t); }
-						res.flags |= kAmbiguousOrdering | kMaxRefinement;
+						if (bestT != tn) { hNext = H_of_t(bestT); res = sds.TryStep(hNext); h = std::abs(bestT - t);
+							if (bestUnresolved) res.flags |= kNearDegenerate; }
+						res.flags |= kMaxRefinement;   // TryStep already set kAmbiguousOrdering if the match failed
 					}
 					sds.Commit();
 					++out.steps;

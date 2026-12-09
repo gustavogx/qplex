@@ -17,12 +17,16 @@ Tests live in [qplex-testsuite](https://github.com/gustavogx/qplex-testsuite) (G
 ## Path transport step control
 
 `Transport` accepts a step only when the match is clear **and** the step is adiabatic:
-`||H(t+h) - H(t)||_F <= gap_fraction * g`, with g the smallest eigenvalue gap of the current eigensystem
-(pairs already below `degeneracy_tol`, flagged `kNearDegenerate`, excluded). By Weyl's inequality no level can
+`||dH||_F <= gap_fraction * g`, with dH the traceless part of `H(t+h) - H(t)` (a multiple of I moves no gap and
+no eigenvector) and g the smallest eigenvalue gap of the current eigensystem. By Weyl's inequality no level can
 be jumped when `gap_fraction < 1/2`, and Davis-Kahan bounds the eigenvector rotation by `sin θ <= f/(1-f)`;
 the default `gap_fraction = 0.25` keeps every overlap `>= 8/9`. Overlap matching alone cannot see an avoided
 crossing that one step jumps cleanly (Valdiviesso 2024 Appendix B, straight 0 -> ±50 with a 2.5-wide first step).
 
-At an exact crossing (gap -> 0) the bound cannot be met: refinement runs out at `min_step`/`max_halvings`, the best
-attempt (lowest ratio among those meeting the bound, else the smallest step) is committed with
-`kAmbiguousOrdering | kMaxRefinement`, and transport continues; overlap matching keeps a decoupled vector through it.
+The bound costs about 1/gap steps. Its resolution is `adiabatic_min_step` (default 1e-5 of the span): a pair
+whose gap would need a shorter step is left out of g, flagged `kNearDegenerate`, and carried by overlap matching
+alone, as an exact crossing. This caps the cost at about 1/adiabatic_min_step steps per call, keeps exact and
+persistent degeneracies from stalling, and makes the bound scale invariant; an avoided crossing narrower than the
+resolution is crossed diabatically. When refinement runs out (`min_step`/`max_halvings`), the best attempt
+(lowest ratio among those meeting the bound, else the smallest step) is committed with `kMaxRefinement`, plus
+`kAmbiguousOrdering` only if its match was not clear.
